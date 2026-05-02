@@ -9,19 +9,30 @@ import java.util.concurrent.atomic.AtomicLong;
 public class ParallelLab {
 
   public static void main(String[] args) throws Exception {
+    System.out.println("--- CPU Bound: Monte Carlo ---");
     long iterations = 100_000_000L;
-    runBenchmark(() -> cpuBound(iterations), t -> cpuBoundPar(iterations, t));
+    runBenchmark(() -> cpuBoundMC(iterations), t -> cpuBoundMCPar(iterations, t));
 
+    System.out.println("\n--- CPU Bound: Primes ---");
+    long primeLimit = 5_000_000L;
+    runBenchmark(() -> cpuBoundPrimes(primeLimit), t -> cpuBoundPrimesPar(primeLimit, t));
+
+    System.out.println("\n--- CPU Bound: Factorization ---");
+    long[] numbersToFactorize = generateLargeNumbers(50_000);
+    runBenchmark(() -> cpuBoundFactor(numbersToFactorize), t -> cpuBoundFactorPar(numbersToFactorize, t));
+
+    System.out.println("\n--- Memory Bound: Matrix Transpose ---");
     int[][] matrix = generateMatrix(10000);
     runBenchmark(() -> memBound(matrix), t -> memBoundPar(matrix, t));
 
+    System.out.println("\n--- I/O Bound: Word Count ---");
     Path dir = Paths.get("io_data");
     genIoData(dir, 1000);
     runBenchmark(() -> ioBound(dir), t -> ioBoundPar(dir, t));
   }
 
   private static void runBenchmark(Runnable seq, java.util.function.Consumer<Integer> par) {
-    for (int i = 0; i < 2; i++) seq.run();
+    for (int i = 0; i < 2; i++) seq.run(); // Warmup
 
     long s = System.nanoTime();
     seq.run();
@@ -36,7 +47,7 @@ public class ParallelLab {
     }
   }
 
-  private static void cpuBound(long it) {
+  private static void cpuBoundMC(long it) {
     long c = 0;
     ThreadLocalRandom r = ThreadLocalRandom.current();
     for (long i = 0; i < it; i++) {
@@ -44,11 +55,10 @@ public class ParallelLab {
     }
   }
 
-  private static void cpuBoundPar(long it, int threads) {
+  private static void cpuBoundMCPar(long it, int threads) {
     ExecutorService ex = Executors.newFixedThreadPool(threads);
     long chunk = it / threads;
-    List<Callable<Long>> tasks = new ArrayList<>();
-
+    List<Callable<Void>> tasks = new ArrayList<>();
     for (int i = 0; i < threads; i++) {
       tasks.add(() -> {
         long c = 0;
@@ -56,12 +66,76 @@ public class ParallelLab {
         for (long j = 0; j < chunk; j++) {
           if (Math.pow(r.nextDouble(), 2) + Math.pow(r.nextDouble(), 2) <= 1) c++;
         }
-        return c;
+        return null;
       });
     }
-    try {
-      for (Future<Long> f : ex.invokeAll(tasks)) f.get();
-    } catch (Exception ignored) {}
+    try { ex.invokeAll(tasks); } catch (Exception ignored) {}
+    ex.shutdown();
+  }
+
+  private static boolean isPrime(long n) {
+    if (n <= 1) return false;
+    if (n <= 3) return true;
+    if (n % 2 == 0 || n % 3 == 0) return false;
+    for (long i = 5; i * i <= n; i += 6) {
+      if (n % i == 0 || n % (i + 2) == 0) return false;
+    }
+    return true;
+  }
+
+  private static void cpuBoundPrimes(long limit) {
+    long c = 0;
+    for (long i = 2; i <= limit; i++) if (isPrime(i)) c++;
+  }
+
+  private static void cpuBoundPrimesPar(long limit, int threads) {
+    ExecutorService ex = Executors.newFixedThreadPool(threads);
+    long chunk = limit / threads;
+    List<Callable<Void>> tasks = new ArrayList<>();
+    for (int i = 0; i < threads; i++) {
+      long start = i * chunk + (i == 0 ? 2 : 1);
+      long end = (i == threads - 1) ? limit : (i + 1) * chunk;
+      tasks.add(() -> {
+        long c = 0;
+        for (long j = start; j <= end; j++) if (isPrime(j)) c++;
+        return null;
+      });
+    }
+    try { ex.invokeAll(tasks); } catch (Exception ignored) {}
+    ex.shutdown();
+  }
+
+  private static long[] generateLargeNumbers(int size) {
+    long[] arr = new long[size];
+    ThreadLocalRandom r = ThreadLocalRandom.current();
+    for (int i = 0; i < size; i++) arr[i] = r.nextLong(1_000_000_000L, 100_000_000_000L);
+    return arr;
+  }
+
+  private static void factorize(long n) {
+    while (n % 2 == 0) n /= 2;
+    for (long i = 3; i * i <= n; i += 2) {
+      while (n % i == 0) n /= i;
+    }
+  }
+
+  private static void cpuBoundFactor(long[] nums) {
+    for (long n : nums) factorize(n);
+  }
+
+  private static void cpuBoundFactorPar(long[] nums, int threads) {
+    ExecutorService ex = Executors.newFixedThreadPool(threads);
+    int chunk = nums.length / threads;
+    List<Callable<Void>> tasks = new ArrayList<>();
+    for (int i = 0; i < threads; i++) {
+      int start = i * chunk;
+      int end = (i == threads - 1) ? nums.length : start + chunk;
+      tasks.add(() -> {
+        for (int j = start; j < end; j++) factorize(nums[j]);
+        return null;
+      });
+    }
+    try { ex.invokeAll(tasks); } catch (Exception ignored) {}
     ex.shutdown();
   }
 
@@ -124,7 +198,8 @@ public class ParallelLab {
     try (var p = Files.walk(d)) {
       List<Callable<Void>> tasks = new ArrayList<>();
       p.filter(Files::isRegularFile).forEach(f -> tasks.add(() -> {
-        w.addAndGet(Files.readString(f).split("\\s+").length);
+        try { w.addAndGet(Files.readString(f).split("\\s+").length); }
+        catch (IOException ignored) {}
         return null;
       }));
       ex.invokeAll(tasks);
